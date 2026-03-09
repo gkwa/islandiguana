@@ -1,0 +1,284 @@
+package cmd
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/gkwa/islandiguana/internal"
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+)
+
+const defaultEvictAfter = 365 * 24 * time.Hour
+
+var rootCmd = &cobra.Command{
+	Use:   "islandiguana [flags] [directory] <expression>",
+	Short: "Recursively query and optionally mutate Markdown files by their YAML front matter",
+	Long: `Recursively searches a directory for Markdown files and selects them based
+on their YAML front matter. The expression is a yq filter; a file is printed
+if the filter produces any 'true' result against that file's front matter.
+
+If --mutate is provided, matched files are updated in place using the given
+yq mutation expression rather than printed. The cache is bypassed in mutation
+mode to ensure files are always read fresh.
+
+If stdin is a pipe, paths are read from stdin instead of walking a directory.
+No extension filter is applied in this mode — any file with parseable front
+matter is a candidate. Use --null-input to read null-delimited paths.
+
+The directory argument is optional and defaults to the current directory.
+
+--max-depth controls how many levels deep the search descends. Depth 0 is the
+starting directory, depth 1 is its immediate children, and so on. The default
+is -1, meaning unlimited depth, matching the behaviour of find with no
+-maxdepth argument.
+
+Configuration is read from config.yaml in the platform config directory:
+  macOS: ~/Library/Application Support/islandiguana/config.yaml
+  Linux: $XDG_CONFIG_HOME/islandiguana/config.yaml
+
+Expression examples:
+  .tags[] == "python"                         array contains value
+  (.tags[] == "python") or (.tags[] == "go")  OR across values
+  .status == "draft"                          scalar equality
+  .priority > 3                               numeric comparison
+  .title | test("(?i)kubernetes")             regex match
+  .author == null                             missing field
+
+Full yq expression reference: https://mikefarah.gitbook.io/yq`,
+	Example: `  islandiguana '.tags[] == "python"'
+  islandiguana ./notes '.tags[] == "python"'
+  islandiguana ./notes '.filetype == "product"' --mutate 'del(.filetype)'
+  islandiguana --max-depth 1 ./notes '.tags[] == "python"'
+  islandiguana -0 ./notes '.tags[] == "python"' | xargs -0 grep -l TODO
+  islandiguana --no-cache ./notes '.author == null'
+  find ./notes -name "*.md" | islandiguana '.tags[] == "python"'
+  find ./notes -print0 | islandiguana --null-input '.tags[] == "python"'`,
+	Args: cobra.RangeArgs(1, 2),
+	RunE: run,
+}
+
+func Execute() {
+	if err := rootCmd.Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func init() {
+	cobra.OnInitialize(initConfig)
+
+	rootCmd.Flags().BoolP("null", "0", false, "delimit output paths with null bytes instead of newlines")
+	rootCmd.Flags().Bool("null-input", false, "read null-delimited paths from stdin (implies stdin mode)")
+	rootCmd.Flags().Bool("no-cache", false, "disable disk cache; parse every file fresh")
+	rootCmd.Flags().Int("max-depth", -1, "maximum directory depth to descend (-1 for unlimited)")
+	rootCmd.Flags().Duration("evict-after", defaultEvictAfter, "remove cache entries not accessed within this duration")
+	rootCmd.Flags().String("mutate", "", "yq mutation expression to apply to matched files in place")
+
+	viper.BindPFlag("evict_after", rootCmd.Flags().Lookup("evict-after"))
+}
+
+func initConfig() {
+	cfgDir, err := os.UserConfigDir()
+	if err == nil {
+		viper.AddConfigPath(filepath.Join(cfgDir, "islandiguana"))
+	}
+	viper.SetConfigName("config")
+	viper.SetConfigType("yaml")
+	viper.ReadInConfig()
+}
+
+func pathDepth(root, path string) int {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." {
+		return 0
+	}
+	return strings.Count(rel, string(filepath.Separator)) + 1
+}
+
+func stdinIsPipe() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && (fi.Mode()&os.ModeCharDevice) == 0
+}
+
+func run(cmd *cobra.Command, args []string) error {
+	dir := "."
+	expr := args[0]
+	if len(args) == 2 {
+		dir = args[0]
+		expr = args[1]
+	}
+
+	null, _ := cmd.Flags().GetBool("null")
+	nullInput, _ := cmd.Flags().GetBool("null-input")
+	noCache, _ := cmd.Flags().GetBool("no-cache")
+	maxDepth, _ := cmd.Flags().GetInt("max-depth")
+	evictAfter := viper.GetDuration("evict_after")
+	mutateExpr, _ := cmd.Flags().GetString("mutate")
+
+	outDelim := "\n"
+	if null {
+		outDelim = "\x00"
+	}
+
+	// Bypass cache when mutating: files change on disk after write.
+	var cache internal.Cache
+	if noCache || mutateExpr != "" {
+		cache = internal.NewNoCache()
+	} else {
+		var err error
+		cache, err = internal.LoadCache(evictAfter)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not load cache: %v\n", err)
+		}
+	}
+	defer cache.Save()
+
+	eval := internal.NewEvaluator()
+
+	if stdinIsPipe() || nullInput {
+		return searchStdin(os.Stdin, expr, mutateExpr, outDelim, nullInput, cache, eval)
+	}
+
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	return search(absDir, expr, mutateExpr, outDelim, maxDepth, cache, eval)
+}
+
+func splitOnNull(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	for i, b := range data {
+		if b == 0 {
+			return i + 1, data[:i], nil
+		}
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+func newNullScanner(r io.Reader) *bufio.Scanner {
+	s := bufio.NewScanner(r)
+	s.Buffer(make([]byte, 64*1024), 1024*1024)
+	s.Split(splitOnNull)
+	return s
+}
+
+func processMatched(path, mutateExpr, outDelim string, fm string) {
+	if mutateExpr == "" {
+		fmt.Print(path + outDelim)
+		return
+	}
+
+	newFM, err := internal.Mutate(fm, mutateExpr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s: mutate: %v\n", path, err)
+		return
+	}
+	if err := internal.Update(path, newFM); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s: write: %v\n", path, err)
+	}
+}
+
+func searchStdin(r io.Reader, expr, mutateExpr, outDelim string, nullInput bool, cache internal.Cache, eval internal.Evaluator) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	if nullInput {
+		scanner.Split(splitOnNull)
+	}
+
+	for scanner.Scan() {
+		path := scanner.Text()
+		if path == "" {
+			continue
+		}
+
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+			continue
+		}
+
+		info, err := os.Stat(abs)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
+			continue
+		}
+
+		fm, err := cache.GetFrontMatter(abs, info.ModTime())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
+			continue
+		}
+		if fm == "" {
+			continue
+		}
+
+		matched, err := eval.Evaluate(fm, expr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
+			continue
+		}
+
+		if matched {
+			processMatched(abs, mutateExpr, outDelim, fm)
+		}
+	}
+	return scanner.Err()
+}
+
+func search(dir, expr, mutateExpr, delim string, maxDepth int, cache internal.Cache, eval internal.Evaluator) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+			return nil
+		}
+
+		if d.IsDir() {
+			if maxDepth >= 0 && pathDepth(dir, path) > maxDepth {
+				return fs.SkipDir
+			}
+			return nil
+		}
+
+		if filepath.Ext(path) != ".md" {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+			return nil
+		}
+
+		fm, err := cache.GetFrontMatter(path, info.ModTime())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+			return nil
+		}
+		if fm == "" {
+			return nil
+		}
+
+		matched, err := eval.Evaluate(fm, expr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+			return nil
+		}
+
+		if matched {
+			processMatched(path, mutateExpr, delim, fm)
+		}
+		return nil
+	})
+}

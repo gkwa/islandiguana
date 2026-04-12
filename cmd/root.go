@@ -190,6 +190,39 @@ func processMatched(path, mutateExpr, outDelim string, fm string) {
 	}
 }
 
+func processOnePath(path, expr, mutateExpr, outDelim string, cache internal.Cache, eval internal.Evaluator) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+		return
+	}
+
+	info, err := os.Stat(abs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
+		return
+	}
+
+	fm, err := cache.GetFrontMatter(abs, info.ModTime())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
+		return
+	}
+	if fm == "" {
+		return
+	}
+
+	matched, err := eval.Evaluate(fm, expr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
+		return
+	}
+
+	if matched {
+		processMatched(abs, mutateExpr, outDelim, fm)
+	}
+}
+
 func searchStdin(r io.Reader, expr, mutateExpr, outDelim string, nullInput bool, cache internal.Cache, eval internal.Evaluator) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -202,37 +235,7 @@ func searchStdin(r io.Reader, expr, mutateExpr, outDelim string, nullInput bool,
 		if path == "" {
 			continue
 		}
-
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
-			continue
-		}
-
-		info, err := os.Stat(abs)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
-			continue
-		}
-
-		fm, err := cache.GetFrontMatter(abs, info.ModTime())
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
-			continue
-		}
-		if fm == "" {
-			continue
-		}
-
-		matched, err := eval.Evaluate(fm, expr)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
-			continue
-		}
-
-		if matched {
-			processMatched(abs, mutateExpr, outDelim, fm)
-		}
+		processOnePath(path, expr, mutateExpr, outDelim, cache, eval)
 	}
 	return scanner.Err()
 }
@@ -255,30 +258,7 @@ func search(dir, expr, mutateExpr, delim string, maxDepth int, cache internal.Ca
 			return nil
 		}
 
-		info, err := d.Info()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
-			return nil
-		}
-
-		fm, err := cache.GetFrontMatter(path, info.ModTime())
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
-			return nil
-		}
-		if fm == "" {
-			return nil
-		}
-
-		matched, err := eval.Evaluate(fm, expr)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
-			return nil
-		}
-
-		if matched {
-			processMatched(path, mutateExpr, delim, fm)
-		}
+		processOnePath(path, expr, mutateExpr, delim, cache, eval)
 		return nil
 	})
 }

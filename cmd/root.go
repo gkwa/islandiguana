@@ -185,6 +185,13 @@ func processMatched(path, mutateExpr, outDelim string, fm string) {
 		fmt.Fprintf(os.Stderr, "error: %s: mutate: %v\n", path, err)
 		return
 	}
+	if newFM == fm {
+		return
+	}
+	// Don't materialise an empty `{}` frontmatter on a file that had none.
+	if fm == "" && strings.TrimSpace(newFM) == "{}" {
+		return
+	}
 	if err := internal.Update(path, newFM); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %s: write: %v\n", path, err)
 	}
@@ -206,9 +213,6 @@ func processOnePath(path, expr, mutateExpr, outDelim string, cache internal.Cach
 	fm, err := cache.GetFrontMatter(abs, info.ModTime())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %s: %v\n", abs, err)
-		return
-	}
-	if fm == "" {
 		return
 	}
 

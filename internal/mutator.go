@@ -7,8 +7,12 @@ import (
 )
 
 // Mutate applies a yq mutation expression to yamlContent and returns the
-// resulting YAML without a trailing newline.
+// resulting YAML without a trailing newline. Empty input is treated as an
+// empty mapping so mutations can construct frontmatter from nothing.
 func Mutate(yamlContent, expression string) (string, error) {
+	if yamlContent == "" {
+		yamlContent = "{}"
+	}
 	prefs := yqlib.NewDefaultYamlPreferences()
 
 	evaluator := yqlib.NewStringEvaluator()

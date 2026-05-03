@@ -24,8 +24,12 @@ func NewEvaluator() Evaluator {
 }
 
 // Evaluate runs a yq expression against yamlContent and returns true if any
-// result node is the boolean value true.
+// result node is the boolean value true. Empty input is treated as an empty
+// mapping so selectors like `.author == null` match files with no frontmatter.
 func (yqEvaluator) Evaluate(yamlContent, expression string) (bool, error) {
+	if yamlContent == "" {
+		yamlContent = "{}"
+	}
 	prefs := yqlib.NewDefaultYamlPreferences()
 	prefs.UnwrapScalar = true
 

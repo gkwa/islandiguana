@@ -1,11 +1,22 @@
 package internal
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+func buildUpdatedContent(content, newFrontMatter string) string {
+	if extractFromContent(content) == "" {
+		return "---\n" + newFrontMatter + "\n---\n" + content
+	}
+	rest := content[3:]
+	nl := strings.Index(rest, "\n")
+	rest = rest[nl+1:]
+	end := strings.Index(rest, "\n---")
+	body := rest[end+4:]
+	return "---\n" + newFrontMatter + "\n---" + body
+}
 
 // Extract reads a Markdown file and returns its YAML front matter.
 // Returns an empty string if no front matter is present.
@@ -37,30 +48,14 @@ func extractFromContent(content string) string {
 
 // Update rewrites the front matter of a Markdown file atomically.
 // newFrontMatter should be the raw YAML content without delimiters.
+// If the file has no parseable frontmatter, a new block is prepended.
 func Update(path, newFrontMatter string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	content := string(data)
-
-	if !strings.HasPrefix(content, "---") {
-		return fmt.Errorf("%s: no front matter", path)
-	}
-	rest := content[3:]
-	nl := strings.Index(rest, "\n")
-	if nl == -1 {
-		return fmt.Errorf("%s: invalid front matter", path)
-	}
-	rest = rest[nl+1:]
-
-	end := strings.Index(rest, "\n---")
-	if end == -1 {
-		return fmt.Errorf("%s: no closing front matter delimiter", path)
-	}
-	body := rest[end+4:] // everything after \n---
-
-	newContent := "---\n" + newFrontMatter + "\n---" + body
+	newContent := buildUpdatedContent(content, newFrontMatter)
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".islandiguana-*")
 	if err != nil {

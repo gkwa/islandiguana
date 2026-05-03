@@ -185,11 +185,7 @@ func processMatched(path, mutateExpr, outDelim string, fm string) {
 		fmt.Fprintf(os.Stderr, "error: %s: mutate: %v\n", path, err)
 		return
 	}
-	if newFM == fm {
-		return
-	}
-	// Don't materialise an empty `{}` frontmatter on a file that had none.
-	if fm == "" && strings.TrimSpace(newFM) == "{}" {
+	if internal.ShouldSkipUpdate(fm, newFM) {
 		return
 	}
 	if err := internal.Update(path, newFM); err != nil {

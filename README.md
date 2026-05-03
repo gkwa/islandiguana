@@ -20,6 +20,12 @@ islandiguana ./notes '.filetype == "product"' --mutate 'del(.filetype)'
 # set a front matter value on matched files
 islandiguana ./notes '.status == "draft"' --mutate '.status = "published"'
 
+# append a tag to .tags idempotently (creates frontmatter if the file has none)
+islandiguana ./notes 'true' --mutate '.tags = ((.tags // []) + ["python"] | unique)'
+
+# pipe ripgrep matches and mutate each — 'true' is the no-op placeholder selector
+rg -l 'pattern' ./notes --null | islandiguana ./notes 'true' --null-input --mutate '.tags = ((.tags // []) + ["python"] | unique)'
+
 # pipe paths from find (no extension filter applied)
 find ./notes -name "*.md" | islandiguana '.author == null'
 

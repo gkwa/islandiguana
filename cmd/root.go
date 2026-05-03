@@ -30,7 +30,9 @@ mode to ensure files are always read fresh.
 
 If stdin is a pipe, paths are read from stdin instead of walking a directory.
 No extension filter is applied in this mode — any file with parseable front
-matter is a candidate. Use --null-input to read null-delimited paths.
+matter is a candidate. Use --null-input to read null-delimited paths. Pass
+'true' as the expression when stdin already constrains which files to act on
+and no further front-matter filter is needed.
 
 The directory argument is optional and defaults to the current directory.
 
@@ -55,11 +57,13 @@ Full yq expression reference: https://mikefarah.gitbook.io/yq`,
 	Example: `  islandiguana '.tags[] == "python"'
   islandiguana ./notes '.tags[] == "python"'
   islandiguana ./notes '.filetype == "product"' --mutate 'del(.filetype)'
+  islandiguana ./notes 'true' --mutate '.tags = ((.tags // []) + ["python"] | unique)'
   islandiguana --max-depth 1 ./notes '.tags[] == "python"'
   islandiguana -0 ./notes '.tags[] == "python"' | xargs -0 grep -l TODO
   islandiguana --no-cache ./notes '.author == null'
   find ./notes -name "*.md" | islandiguana '.tags[] == "python"'
-  find ./notes -print0 | islandiguana --null-input '.tags[] == "python"'`,
+  find ./notes -print0 | islandiguana --null-input '.tags[] == "python"'
+  rg -l 'pattern' ./notes --null | islandiguana ./notes 'true' --null-input --mutate '.tags = ((.tags // []) + ["python"] | unique)'`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: run,
 }

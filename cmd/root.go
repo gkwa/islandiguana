@@ -59,15 +59,34 @@ Expression examples:
   .author == null                             missing field
 
 Full yq expression reference: https://mikefarah.gitbook.io/yq`,
-	Example: `  islandiguana '.tags[] == "python"'
+	Example: `  # search current directory for files tagged "python"
+  islandiguana '.tags[] == "python"'
+
+  # search a specific directory
   islandiguana ./notes '.tags[] == "python"'
+
+  # delete a front matter key from matched files
   islandiguana ./notes '.filetype == "product"' --mutate 'del(.filetype)'
+
+  # append a tag idempotently to matched files
   islandiguana ./notes 'true' --mutate '.tags = ((.tags // []) + ["python"] | unique)'
+
+  # limit search depth to one level below the directory
   islandiguana --max-depth 1 ./notes '.tags[] == "python"'
+
+  # output null-delimited paths for use with xargs
   islandiguana -0 ./notes '.tags[] == "python"' | xargs -0 grep -l TODO
+
+  # skip the disk cache and read every file fresh
   islandiguana --no-cache ./notes '.author == null'
+
+  # pipe paths from find (stdin only, no directory walk)
   find ./notes -name "*.md" | islandiguana '.tags[] == "python"'
+
+  # pipe null-delimited paths from find
   find ./notes -print0 | islandiguana --null-input '.tags[] == "python"'
+
+  # pipe ripgrep matches and also walk the directory (merged, deduplicated)
   rg -l 'pattern' ./notes --null | islandiguana ./notes 'true' --null-input --mutate '.tags = ((.tags // []) + ["python"] | unique)'`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: run,

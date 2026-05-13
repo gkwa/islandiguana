@@ -86,7 +86,7 @@ Full yq expression reference: https://mikefarah.gitbook.io/yq`,
   # pipe null-delimited paths from find
   find ./notes -print0 | islandiguana --null-input '.tags[] == "python"'
 
-  # pipe ripgrep matches and also walk the directory (merged, deduplicated)
+  # pipe ripgrep matches and also walk the directory (merged)
   rg -l 'pattern' ./notes --null | islandiguana ./notes 'true' --null-input --mutate '.tags = ((.tags // []) + ["python"] | unique)'`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: run,

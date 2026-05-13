@@ -83,7 +83,7 @@ func init() {
 	cobra.OnInitialize(initConfig)
 
 	rootCmd.Flags().BoolP("null", "0", false, "delimit output paths with null bytes instead of newlines")
-	rootCmd.Flags().Bool("null-input", false, "read null-delimited paths from stdin (implies stdin mode)")
+	rootCmd.Flags().Bool("null-input", false, "read null-delimited paths from stdin")
 	rootCmd.Flags().Bool("no-cache", false, "disable disk cache; parse every file fresh")
 	rootCmd.Flags().Int("max-depth", -1, "maximum directory depth to descend (-1 for unlimited)")
 	rootCmd.Flags().Duration("evict-after", defaultEvictAfter, "remove cache entries not accessed within this duration")
@@ -156,7 +156,7 @@ func run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	useStdin := stdinIsPipe() || nullInput
+	useStdin := stdinIsPipe()
 
 	if useStdin && dirExplicit {
 		return searchMerged(absDir, os.Stdin, expr, mutateExpr, outDelim, nullInput, maxDepth, cache, eval)

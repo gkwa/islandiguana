@@ -28,11 +28,16 @@ If --mutate is provided, matched files are updated in place using the given
 yq mutation expression rather than printed. The cache is bypassed in mutation
 mode to ensure files are always read fresh.
 
-If stdin is a pipe, paths are read from stdin instead of walking a directory.
-No extension filter is applied in this mode — any file with parseable front
-matter is a candidate. Use --null-input to read null-delimited paths. Pass
-'true' as the expression when stdin already constrains which files to act on
-and no further front-matter filter is needed.
+If stdin is a pipe and no directory argument is given, paths are read from
+stdin only. No extension filter is applied in this mode — any file with
+parseable front matter is a candidate. Use --null-input to read
+null-delimited paths. Pass 'true' as the expression when stdin already
+constrains which files to act on and no further front-matter filter is
+needed.
+
+If stdin is a pipe AND a directory argument is given, paths from both
+sources are merged and deduplicated before processing. This lets you combine
+a ripgrep search with a full directory scan in a single invocation.
 
 The directory argument is optional and defaults to the current directory.
 
@@ -113,7 +118,8 @@ func stdinIsPipe() bool {
 func run(cmd *cobra.Command, args []string) error {
 	dir := "."
 	expr := args[0]
-	if len(args) == 2 {
+	dirExplicit := len(args) == 2
+	if dirExplicit {
 		dir = args[0]
 		expr = args[1]
 	}
@@ -145,13 +151,18 @@ func run(cmd *cobra.Command, args []string) error {
 
 	eval := internal.NewEvaluator()
 
-	if stdinIsPipe() || nullInput {
-		return searchStdin(os.Stdin, expr, mutateExpr, outDelim, nullInput, cache, eval)
-	}
-
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
+	}
+
+	useStdin := stdinIsPipe() || nullInput
+
+	if useStdin && dirExplicit {
+		return searchMerged(absDir, os.Stdin, expr, mutateExpr, outDelim, nullInput, maxDepth, cache, eval)
+	}
+	if useStdin {
+		return searchStdin(os.Stdin, expr, mutateExpr, outDelim, nullInput, cache, eval)
 	}
 	return search(absDir, expr, mutateExpr, outDelim, maxDepth, cache, eval)
 }
@@ -169,13 +180,6 @@ func splitOnNull(data []byte, atEOF bool) (advance int, token []byte, err error)
 		return len(data), data, nil
 	}
 	return 0, nil, nil
-}
-
-func newNullScanner(r io.Reader) *bufio.Scanner {
-	s := bufio.NewScanner(r)
-	s.Buffer(make([]byte, 64*1024), 1024*1024)
-	s.Split(splitOnNull)
-	return s
 }
 
 func processMatched(path, mutateExpr, outDelim string, fm string) {
@@ -227,42 +231,106 @@ func processOnePath(path, expr, mutateExpr, outDelim string, cache internal.Cach
 	}
 }
 
-func searchStdin(r io.Reader, expr, mutateExpr, outDelim string, nullInput bool, cache internal.Cache, eval internal.Evaluator) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	if nullInput {
-		scanner.Split(splitOnNull)
-	}
-
-	for scanner.Scan() {
-		path := scanner.Text()
-		if path == "" {
-			continue
-		}
-		processOnePath(path, expr, mutateExpr, outDelim, cache, eval)
-	}
-	return scanner.Err()
-}
-
-func search(dir, expr, mutateExpr, delim string, maxDepth int, cache internal.Cache, eval internal.Evaluator) error {
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+func collectDirPaths(dir string, maxDepth int) ([]string, error) {
+	var paths []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
 			return nil
 		}
-
 		if d.IsDir() {
 			if maxDepth >= 0 && pathDepth(dir, path) > maxDepth {
 				return fs.SkipDir
 			}
 			return nil
 		}
-
 		if filepath.Ext(path) != ".md" {
 			return nil
 		}
-
-		processOnePath(path, expr, mutateExpr, delim, cache, eval)
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+			return nil
+		}
+		paths = append(paths, abs)
 		return nil
 	})
+	return paths, err
+}
+
+func collectStdinPaths(r io.Reader, nullInput bool) ([]string, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	if nullInput {
+		scanner.Split(splitOnNull)
+	}
+	var paths []string
+	for scanner.Scan() {
+		path := scanner.Text()
+		if path == "" {
+			continue
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %s: %v\n", path, err)
+			continue
+		}
+		paths = append(paths, abs)
+	}
+	return paths, scanner.Err()
+}
+
+func mergePaths(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	merged := make([]string, 0, len(a)+len(b))
+	for _, p := range a {
+		if !seen[p] {
+			seen[p] = true
+			merged = append(merged, p)
+		}
+	}
+	for _, p := range b {
+		if !seen[p] {
+			seen[p] = true
+			merged = append(merged, p)
+		}
+	}
+	return merged
+}
+
+func search(dir, expr, mutateExpr, delim string, maxDepth int, cache internal.Cache, eval internal.Evaluator) error {
+	paths, err := collectDirPaths(dir, maxDepth)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		processOnePath(path, expr, mutateExpr, delim, cache, eval)
+	}
+	return nil
+}
+
+func searchStdin(r io.Reader, expr, mutateExpr, outDelim string, nullInput bool, cache internal.Cache, eval internal.Evaluator) error {
+	paths, err := collectStdinPaths(r, nullInput)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		processOnePath(path, expr, mutateExpr, outDelim, cache, eval)
+	}
+	return nil
+}
+
+func searchMerged(dir string, r io.Reader, expr, mutateExpr, outDelim string, nullInput bool, maxDepth int, cache internal.Cache, eval internal.Evaluator) error {
+	dirPaths, err := collectDirPaths(dir, maxDepth)
+	if err != nil {
+		return err
+	}
+	stdinPaths, err := collectStdinPaths(r, nullInput)
+	if err != nil {
+		return err
+	}
+	for _, path := range mergePaths(dirPaths, stdinPaths) {
+		processOnePath(path, expr, mutateExpr, outDelim, cache, eval)
+	}
+	return nil
 }

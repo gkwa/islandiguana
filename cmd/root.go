@@ -18,7 +18,7 @@ import (
 const defaultEvictAfter = 365 * 24 * time.Hour
 
 var rootCmd = &cobra.Command{
-	Use:   "islandiguana [flags] [directory] <expression>",
+	Use:   "islandiguana [flags] [directory] [expression]",
 	Short: "Recursively query and optionally mutate Markdown files by their YAML front matter",
 	Long: `Recursively searches a directory for Markdown files and selects them based
 on their YAML front matter. The expression is a yq filter; a file is printed
@@ -31,9 +31,9 @@ mode to ensure files are always read fresh.
 If stdin is a pipe and no directory argument is given, paths are read from
 stdin only. No extension filter is applied in this mode — any file with
 parseable front matter is a candidate. Use --null-input to read
-null-delimited paths. Pass 'true' as the expression when stdin already
-constrains which files to act on and no further front-matter filter is
-needed.
+null-delimited paths. The expression defaults to 'true', which matches
+every file, so it can be omitted when stdin already constrains which
+files to act on.
 
 If stdin is a pipe AND a directory argument is given, paths from both
 sources are merged and deduplicated before processing. This lets you combine
@@ -88,7 +88,7 @@ Full yq expression reference: https://mikefarah.gitbook.io/yq`,
 
   # pipe ripgrep matches and also walk the directory (merged)
   rg -l 'pattern' ./notes --null | islandiguana ./notes 'true' --null-input --mutate '.tags = ((.tags // []) + ["python"] | unique)'`,
-	Args: cobra.RangeArgs(1, 2),
+	Args: cobra.RangeArgs(0, 2),
 	RunE: run,
 }
 
@@ -136,11 +136,15 @@ func stdinIsPipe() bool {
 
 func run(cmd *cobra.Command, args []string) error {
 	dir := "."
-	expr := args[0]
-	dirExplicit := len(args) == 2
-	if dirExplicit {
+	expr := "true"
+	dirExplicit := false
+	switch len(args) {
+	case 2:
 		dir = args[0]
 		expr = args[1]
+		dirExplicit = true
+	case 1:
+		expr = args[0]
 	}
 
 	null, _ := cmd.Flags().GetBool("null")

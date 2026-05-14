@@ -237,6 +237,36 @@ func captureStdout(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
+func TestDefaultExpressionMatchesAll(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "islandiguana-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	files := []string{"a.md", "b.md", "c.md"}
+	for _, name := range files {
+		p := filepath.Join(tmpDir, name)
+		if err := os.WriteFile(p, []byte("---\ntags: []\n---\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cache := internal.NewNoCache()
+	eval := internal.NewEvaluator()
+
+	out := captureStdout(t, func() {
+		if err := search(tmpDir, "true", "", "\n", -1, cache, eval); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) != len(files) {
+		t.Fatalf("expected %d matches with default expr, got %d: %v", len(files), len(lines), lines)
+	}
+}
+
 func TestSearchMergedDeduplication(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "islandiguana-test-*")
 	if err != nil {
